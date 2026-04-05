@@ -1,0 +1,1149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>HandSlash — Air Fruit Ninja</title>
+
+<!-- Fonts: Bangers (arcade display) + Nunito (clean UI) -->
+<link href="https://fonts.googleapis.com/css2?family=Bangers&family=Nunito:wght@400;700;900&display=swap" rel="stylesheet"/>
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+/* ═══════════════════════════════════════════
+   CSS Variables & Reset
+═══════════════════════════════════════════ */
+:root {
+  --bg:       #0d0d14;
+  --panel:    rgba(255,255,255,0.06);
+  --border:   rgba(255,255,255,0.1);
+  --accent:   #ff6b35;
+  --accent2:  #ffe135;
+  --good:     #4fffb0;
+  --danger:   #ff3355;
+  --text:     #f5f0e8;
+  --muted:    rgba(245,240,232,0.45);
+  --font-d:   'Bangers', cursive;
+  --font-ui:  'Nunito', sans-serif;
+  --r:        16px;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+body { font-family: var(--font-ui); color: var(--text); user-select: none; }
+canvas { display: block; }
+
+/* ═══════════════════════════════════════════
+   Layout
+═══════════════════════════════════════════ */
+#gameRoot {
+  position: fixed; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* Main game canvas (on top of webcam) */
+#gameCanvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  z-index: 2;
+}
+
+/* Webcam feed (background) */
+#webcam {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  opacity: 0.35;
+  z-index: 1;
+}
+
+/* ═══════════════════════════════════════════
+   HUD (score / lives / combo / timer)
+═══════════════════════════════════════════ */
+#hud {
+  position: absolute; top: 0; left: 0; right: 0;
+  z-index: 10;
+  display: flex; align-items: flex-start;
+  justify-content: space-between;
+  padding: 18px 26px;
+  pointer-events: none;
+}
+.hud-block {
+  display: flex; flex-direction: column; align-items: center;
+  background: rgba(0,0,0,0.45);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: 8px 20px;
+  backdrop-filter: blur(8px);
+  min-width: 90px;
+}
+.hud-label {
+  font-size: 0.6rem; letter-spacing: 2px; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 2px;
+}
+.hud-value {
+  font-family: var(--font-d); font-size: 2.2rem; letter-spacing: 2px;
+  line-height: 1;
+}
+#scoreVal   { color: var(--accent2); text-shadow: 0 0 18px rgba(255,225,53,0.6); }
+#livesVal   { color: var(--danger);  text-shadow: 0 0 18px rgba(255,51,85,0.6); }
+#timerVal   { color: var(--good);    text-shadow: 0 0 18px rgba(79,255,176,0.6); }
+
+/* Combo burst */
+#comboDisplay {
+  position: absolute; top: 110px; left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-d); font-size: 3.5rem; letter-spacing: 4px;
+  color: var(--accent); text-shadow: 0 0 30px var(--accent);
+  pointer-events: none; z-index: 15;
+  opacity: 0; transition: opacity 0.3s;
+}
+#comboDisplay.show { opacity: 1; }
+
+/* ═══════════════════════════════════════════
+   Screens (Start / Game Over / Leaderboard)
+═══════════════════════════════════════════ */
+.screen {
+  position: absolute; inset: 0;
+  z-index: 20;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 18px;
+  background: radial-gradient(ellipse at 50% 40%, rgba(255,107,53,0.18) 0%, rgba(13,13,20,0.92) 65%);
+  backdrop-filter: blur(4px);
+  transition: opacity 0.4s;
+}
+.screen.hidden { opacity: 0; pointer-events: none; }
+
+.screen-title {
+  font-family: var(--font-d);
+  font-size: clamp(3rem, 10vw, 6rem);
+  letter-spacing: 5px;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent2) 100%);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 30px rgba(255,107,53,0.5));
+  line-height: 1;
+}
+.screen-sub {
+  font-size: 1rem; color: var(--muted); letter-spacing: 1px;
+  text-align: center; max-width: 360px; line-height: 1.6;
+}
+
+/* Difficulty selector */
+.diff-group {
+  display: flex; gap: 10px;
+}
+.diff-btn {
+  font-family: var(--font-ui); font-weight: 700;
+  font-size: 0.85rem; letter-spacing: 1.5px; text-transform: uppercase;
+  padding: 10px 22px; border-radius: 50px;
+  border: 2px solid var(--border);
+  background: var(--panel); color: var(--muted);
+  cursor: pointer; transition: all 0.2s;
+}
+.diff-btn:hover, .diff-btn.active {
+  border-color: var(--accent); color: var(--accent);
+  background: rgba(255,107,53,0.15);
+  box-shadow: 0 0 18px rgba(255,107,53,0.3);
+}
+.diff-btn.active { box-shadow: 0 0 24px rgba(255,107,53,0.5); }
+
+/* Main buttons */
+.btn-main {
+  font-family: var(--font-d); font-size: 1.6rem; letter-spacing: 3px;
+  padding: 14px 48px; border-radius: 50px;
+  border: none; cursor: pointer;
+  background: linear-gradient(135deg, var(--accent), #ff3355);
+  color: #fff;
+  box-shadow: 0 4px 30px rgba(255,107,53,0.5), 0 0 0 0 rgba(255,107,53,0.4);
+  transition: transform 0.15s, box-shadow 0.15s;
+  animation: pulse-btn 2.5s ease-in-out infinite;
+}
+.btn-main:hover {
+  transform: scale(1.06);
+  box-shadow: 0 6px 40px rgba(255,107,53,0.7);
+  animation: none;
+}
+@keyframes pulse-btn {
+  0%,100% { box-shadow: 0 4px 30px rgba(255,107,53,0.5), 0 0 0 0 rgba(255,107,53,0.4); }
+  50%      { box-shadow: 0 4px 30px rgba(255,107,53,0.5), 0 0 0 14px rgba(255,107,53,0); }
+}
+
+.btn-sec {
+  font-family: var(--font-ui); font-weight: 700; font-size: 0.85rem;
+  letter-spacing: 1.5px; text-transform: uppercase;
+  padding: 10px 28px; border-radius: 50px;
+  border: 1px solid var(--border);
+  background: var(--panel); color: var(--muted);
+  cursor: pointer; transition: all 0.2s;
+}
+.btn-sec:hover { border-color: var(--accent2); color: var(--accent2); }
+
+/* Game Over extras */
+#finalScore {
+  font-family: var(--font-d); font-size: 5rem; letter-spacing: 3px;
+  color: var(--accent2); text-shadow: 0 0 30px rgba(255,225,53,0.6);
+}
+#newRecord {
+  font-family: var(--font-d); font-size: 1.8rem; letter-spacing: 3px;
+  color: var(--good); text-shadow: 0 0 20px rgba(79,255,176,0.7);
+  display: none;
+}
+
+/* Leaderboard */
+#leaderboardScreen { gap: 12px; }
+#leaderboardList {
+  display: flex; flex-direction: column; gap: 6px;
+  width: 320px; max-height: 300px; overflow-y: auto;
+}
+.lb-row {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 16px;
+}
+.lb-rank {
+  font-family: var(--font-d); font-size: 1.4rem; width: 30px;
+  color: var(--muted);
+}
+.lb-rank.gold   { color: var(--accent2); text-shadow: 0 0 10px rgba(255,225,53,0.6); }
+.lb-rank.silver { color: #ccc; }
+.lb-rank.bronze { color: #cd7f32; }
+.lb-name  { flex: 1; font-weight: 700; }
+.lb-score { font-family: var(--font-d); font-size: 1.3rem; color: var(--accent); }
+.lb-diff  { font-size: 0.65rem; color: var(--muted); letter-spacing: 1px; text-transform: uppercase; }
+
+/* Gesture legend */
+.legend {
+  position: absolute; bottom: 18px; left: 18px; z-index: 10;
+  background: rgba(0,0,0,0.5); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 10px 14px;
+  font-size: 0.65rem; color: var(--muted);
+  letter-spacing: 1px; line-height: 2;
+  pointer-events: none;
+}
+.legend b { color: var(--text); }
+
+/* Pause btn */
+#pauseBtn {
+  position: absolute; top: 18px; right: 26px; z-index: 15;
+  font-family: var(--font-ui); font-weight: 700; font-size: 0.75rem;
+  letter-spacing: 1.5px; text-transform: uppercase;
+  padding: 8px 20px; border-radius: 50px;
+  border: 1px solid var(--border);
+  background: rgba(0,0,0,0.45); color: var(--muted);
+  cursor: pointer; backdrop-filter: blur(8px);
+  transition: all 0.2s; display: none;
+}
+#pauseBtn:hover { border-color: var(--accent2); color: var(--accent2); }
+
+/* Camera permission prompt */
+#camPrompt {
+  position: absolute; inset: 0; z-index: 30;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 20px; background: rgba(13,13,20,0.97);
+}
+#camPrompt.hidden { display: none; }
+.cam-icon { font-size: 4rem; }
+.cam-title { font-family: var(--font-d); font-size: 2.5rem; letter-spacing: 3px; color: var(--accent); }
+.cam-sub { font-size: 0.95rem; color: var(--muted); text-align: center; max-width: 340px; line-height: 1.6; }
+
+/* Loading spinner */
+#loadingBar {
+  position: absolute; bottom: 0; left: 0; height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  transition: width 0.3s; z-index: 40;
+}
+</style>
+</head>
+<body>
+<div id="gameRoot">
+
+  <!-- Camera permission prompt (shown first) -->
+  <div id="camPrompt">
+    <div class="cam-icon">📷</div>
+    <div class="cam-title">Camera Access</div>
+    <div class="cam-sub">HandSlash needs your webcam to track your hand movements. Your video never leaves your device.</div>
+    <button class="btn-main" id="allowCamBtn">Allow Camera &amp; Play</button>
+  </div>
+
+  <!-- Webcam video (background) -->
+  <video id="webcam" autoplay playsinline muted></video>
+
+  <!-- Game canvas (draws fruits, blade, effects) -->
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- Loading bar -->
+  <div id="loadingBar" style="width:0%"></div>
+
+  <!-- HUD -->
+  <div id="hud" style="display:none;">
+    <div class="hud-block">
+      <div class="hud-label">Score</div>
+      <div class="hud-value" id="scoreVal">0</div>
+    </div>
+    <div class="hud-block">
+      <div class="hud-label">Time</div>
+      <div class="hud-value" id="timerVal">60</div>
+    </div>
+    <div class="hud-block">
+      <div class="hud-label">Lives</div>
+      <div class="hud-value" id="livesVal">❤️❤️❤️</div>
+    </div>
+  </div>
+
+  <!-- Combo display -->
+  <div id="comboDisplay"></div>
+
+  <!-- Pause button -->
+  <button id="pauseBtn">⏸ Pause</button>
+
+  <!-- ── START SCREEN ── -->
+  <div class="screen" id="startScreen">
+    <div class="screen-title">HandSlash</div>
+    <div class="screen-sub">Fruits fall from above — slash them before they hit the bottom! Avoid the bombs!</div>
+    <div class="diff-group">
+      <button class="diff-btn active" data-diff="easy">Easy</button>
+      <button class="diff-btn" data-diff="medium">Medium</button>
+      <button class="diff-btn" data-diff="hard">Hard</button>
+    </div>
+    <button class="btn-main" id="startBtn">Start Game</button>
+    <button class="btn-sec" id="lbFromStartBtn">🏆 Leaderboard</button>
+  </div>
+
+  <!-- ── GAME OVER SCREEN ── -->
+  <div class="screen hidden" id="gameOverScreen">
+    <div class="screen-title">Game Over</div>
+    <div id="newRecord">🏆 New Record!</div>
+    <div id="finalScore">0</div>
+    <div class="screen-sub" id="goSub"></div>
+    <button class="btn-main" id="restartBtn">Play Again</button>
+    <button class="btn-sec" id="lbFromGoBtn">🏆 Leaderboard</button>
+  </div>
+
+  <!-- ── LEADERBOARD SCREEN ── -->
+  <div class="screen hidden" id="leaderboardScreen">
+    <div class="screen-title" style="font-size:clamp(2rem,7vw,4rem)">Leaderboard</div>
+    <div id="leaderboardList"></div>
+    <button class="btn-sec" id="lbBackBtn">← Back</button>
+  </div>
+
+  <!-- ── PAUSE SCREEN ── -->
+  <div class="screen hidden" id="pauseScreen">
+    <div class="screen-title" style="font-size:3rem">Paused</div>
+    <button class="btn-main" id="resumeBtn">Resume</button>
+    <button class="btn-sec" id="quitBtn">Quit to Menu</button>
+  </div>
+
+  <div class="legend" id="legend" style="display:none;">
+    <div>☝ <b>Index up</b> — blade active</div>
+    <div>✊ <b>Fist</b> — blade off</div>
+    <div>💣 <b>Avoid bombs!</b></div>
+    <div>⬇ <b>Slash before bottom!</b></div>
+  </div>
+
+</div><!-- /gameRoot -->
+
+<script>
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 0 — Constants & Config
+═══════════════════════════════════════════════════════════════ */
+const DIFFICULTY = {
+  // speed = downward fall speed (px/frame). drift = max horizontal wobble speed.
+  easy:   { spawnRate: 1600, maxFruits: 4,  speed: [3, 5],  drift: 1.2, bombChance: 0.08, timeLimit: 60, lives: 5 },
+  medium: { spawnRate: 1100, maxFruits: 6,  speed: [5, 8],  drift: 1.8, bombChance: 0.13, timeLimit: 60, lives: 3 },
+  hard:   { spawnRate: 700,  maxFruits: 8,  speed: [7, 12], drift: 2.5, bombChance: 0.18, timeLimit: 60, lives: 2 },
+};
+
+// Fruits: emoji + juice colour + score value
+const FRUITS = [
+  { emoji: '🍎', color: '#ff3355', score: 10 },
+  { emoji: '🍊', color: '#ff8c00', score: 10 },
+  { emoji: '🍋', color: '#ffe135', score: 10 },
+  { emoji: '🍇', color: '#9b59b6', score: 15 },
+  { emoji: '🍉', color: '#ff6b9d', score: 15 },
+  { emoji: '🍓', color: '#ff1744', score: 15 },
+  { emoji: '🥭', color: '#ffab40', score: 20 },
+  { emoji: '🍍', color: '#ffd600', score: 20 },
+  { emoji: '🫐', color: '#7c4dff', score: 25 },
+  { emoji: '🍑', color: '#ff7043', score: 20 },
+];
+
+// Blade trail length (number of points kept)
+const TRAIL_LEN  = 18;
+// Slash detection: minimum trail speed to register a slash
+const SLASH_SPEED = 8;
+// Combo window (ms) to count consecutive slashes
+const COMBO_WINDOW = 1200;
+// Fruit radius for collision
+const FRUIT_RADIUS = 44;
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 1 — State
+═══════════════════════════════════════════════════════════════ */
+let state = {
+  phase:      'start',    // start | playing | paused | gameover
+  difficulty: 'easy',
+  score:      0,
+  lives:      3,
+  timeLeft:   60,
+  combo:      0,
+  lastSlashTime: 0,
+  fruits:     [],         // active fruit objects
+  particles:  [],         // juice particles
+  slashTrail: [],         // [{x,y,t}] fingertip history
+  missFlash:  0,          // frames to flash the danger zone
+  comboTimer: null,
+  timerInterval: null,
+  spawnTimer: null,
+  frameId:    null,
+  handActive: false,      // whether a valid hand is detected
+  fingerPos:  null,       // {x, y} current fingertip (canvas coords)
+};
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 2 — Canvas Setup
+═══════════════════════════════════════════════════════════════ */
+const canvas = document.getElementById('gameCanvas');
+const ctx    = canvas.getContext('2d');
+
+function resizeCanvas() {
+  canvas.width  = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 3 — Sound Engine (Web Audio API, no external files)
+═══════════════════════════════════════════════════════════════ */
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new AudioCtx();
+}
+
+/** Play a short synthesised sound */
+function playSound(type) {
+  try {
+    ensureAudio();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+
+    if (type === 'slice') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(520, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(180, audioCtx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.28, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.13);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.13);
+    } else if (type === 'bomb') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(80, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+    } else if (type === 'combo') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1760, audioCtx.currentTime + 0.15);
+      gain.gain.setValueAtTime(0.22, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+    } else if (type === 'miss') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(220, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(80, audioCtx.currentTime + 0.25);
+      gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+    }
+  } catch(e) {}
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 4 — Fruit & Bomb Objects
+═══════════════════════════════════════════════════════════════ */
+let fruitIdCounter = 0;
+
+/** Spawn one fruit or bomb */
+function spawnFruit() {
+  const cfg = DIFFICULTY[state.difficulty];
+  if (state.fruits.filter(f => !f.sliced).length >= cfg.maxFruits) return;
+
+  const isBomb  = Math.random() < cfg.bombChance;
+  const speedRange = cfg.speed;
+  // Downward speed (vy > 0 = moving toward bottom)
+  const vy = speedRange[0] + Math.random() * (speedRange[1] - speedRange[0]);
+  // Slight horizontal drift for variety
+  const vx = (Math.random() - 0.5) * cfg.drift * 2;
+
+  // Spawn at a random X along the top edge, just above screen
+  const x = FRUIT_RADIUS + Math.random() * (canvas.width - FRUIT_RADIUS * 2);
+  const y = -FRUIT_RADIUS; // start above the visible area
+
+  const base = {
+    id:    fruitIdCounter++,
+    x, y,
+    vx,
+    vy,                     // constant downward velocity — no gravity acceleration
+    rot:   Math.random() * Math.PI * 2,
+    rotV:  (Math.random() - 0.5) * 0.08,
+    sliced: false, alpha: 1,
+  };
+
+  const fruit = isBomb
+    ? { ...base, type: 'bomb',  emoji: '💣', color: '#444', score: 0 }
+    : (() => {
+        const f = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+        return { ...base, type: 'fruit', emoji: f.emoji, color: f.color, score: f.score };
+      })();
+
+  state.fruits.push(fruit);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 5 — Particle System (juice splashes)
+═══════════════════════════════════════════════════════════════ */
+function spawnParticles(x, y, color, count = 18) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 2 + Math.random() * 8;
+    state.particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 3,
+      color,
+      r:  3 + Math.random() * 6,
+      life: 1,           // 1 = full, 0 = dead
+      decay: 0.025 + Math.random() * 0.03,
+    });
+  }
+}
+
+function spawnScorePopup(x, y, text, color = '#ffe135') {
+  state.particles.push({
+    type: 'text',
+    x, y,
+    vy: -2.5,
+    text, color,
+    life: 1, decay: 0.022,
+  });
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 6 — Slash / Collision Detection
+═══════════════════════════════════════════════════════════════ */
+/**
+ * Check if the recent trail slices through a fruit circle.
+ * We test consecutive trail segments for intersection with the fruit circle.
+ */
+function trailIntersectsFruit(fruit) {
+  const trail = state.slashTrail;
+  if (trail.length < 2) return false;
+
+  for (let i = 1; i < trail.length; i++) {
+    const a = trail[i - 1], b = trail[i];
+    if (segmentIntersectsCircle(a.x, a.y, b.x, b.y, fruit.x, fruit.y, FRUIT_RADIUS)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Segment vs circle intersection (closest point test) */
+function segmentIntersectsCircle(ax, ay, bx, by, cx, cy, r) {
+  const dx = bx - ax, dy = by - ay;
+  const fx = ax - cx, fy = ay - cy;
+  const a = dx*dx + dy*dy;
+  if (a === 0) return false;
+  const b = 2*(fx*dx + fy*dy);
+  const c = fx*fx + fy*fy - r*r;
+  let disc = b*b - 4*a*c;
+  if (disc < 0) return false;
+  disc = Math.sqrt(disc);
+  const t1 = (-b - disc) / (2*a);
+  const t2 = (-b + disc) / (2*a);
+  return (t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1) || (t1 < 0 && t2 > 1);
+}
+
+/** Returns the "speed" of the most recent trail segment */
+function trailSpeed() {
+  const t = state.slashTrail;
+  if (t.length < 2) return 0;
+  const a = t[t.length - 2], b = t[t.length - 1];
+  const dt = (b.t - a.t) || 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  return Math.sqrt(dx*dx + dy*dy) / dt * 16;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 7 — Game Logic
+═══════════════════════════════════════════════════════════════ */
+function startGame() {
+  const cfg = DIFFICULTY[state.difficulty];
+  state.score       = 0;
+  state.lives       = cfg.lives;
+  state.timeLeft    = cfg.timeLimit;
+  state.combo       = 0;
+  state.lastSlashTime = 0;
+  state.fruits      = [];
+  state.particles   = [];
+  state.slashTrail  = [];
+  state.missFlash   = 0;
+  state.phase       = 'playing';
+  updateHUD();
+
+  // Spawn interval
+  clearInterval(state.spawnTimer);
+  state.spawnTimer = setInterval(() => {
+    if (state.phase === 'playing') spawnFruit();
+  }, cfg.spawnRate);
+
+  // Countdown timer
+  clearInterval(state.timerInterval);
+  state.timerInterval = setInterval(() => {
+    if (state.phase !== 'playing') return;
+    state.timeLeft--;
+    updateHUD();
+    if (state.timeLeft <= 0) endGame('timeout');
+  }, 1000);
+
+  // Initial spawns
+  for (let i = 0; i < 2; i++) setTimeout(spawnFruit, i * 400);
+}
+
+function pauseGame() {
+  if (state.phase !== 'playing') return;
+  state.phase = 'paused';
+  showScreen('pauseScreen');
+  document.getElementById('pauseBtn').textContent = '▶ Resume';
+}
+
+function resumeGame() {
+  state.phase = 'playing';
+  showScreen(null);
+  document.getElementById('pauseBtn').textContent = '⏸ Pause';
+}
+
+function endGame(reason) {
+  state.phase = 'gameover';
+  clearInterval(state.spawnTimer);
+  clearInterval(state.timerInterval);
+  if (reason === 'bomb') playSound('bomb');
+
+  const sub = reason === 'timeout' ? 'Time\'s up!' :
+              reason === 'lives'   ? 'You ran out of lives!' :
+                                     'You hit a bomb!';
+  document.getElementById('goSub').textContent = sub;
+  document.getElementById('finalScore').textContent = state.score;
+
+  // Leaderboard
+  const isRecord = saveScore(state.score, state.difficulty);
+  document.getElementById('newRecord').style.display = isRecord ? 'block' : 'none';
+
+  showScreen('gameOverScreen');
+}
+
+function loseLife() {
+  state.lives--;
+  updateHUD();
+  playSound('miss');
+  if (state.lives <= 0) endGame('lives');
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 8 — Combo Logic
+═══════════════════════════════════════════════════════════════ */
+function registerSlash() {
+  const now = Date.now();
+  if (now - state.lastSlashTime < COMBO_WINDOW) {
+    state.combo++;
+  } else {
+    state.combo = 1;
+  }
+  state.lastSlashTime = now;
+
+  if (state.combo >= 3) {
+    showCombo(state.combo);
+    playSound('combo');
+  }
+}
+
+function showCombo(n) {
+  const el = document.getElementById('comboDisplay');
+  el.textContent = n + 'x COMBO!';
+  el.classList.add('show');
+  clearTimeout(state.comboTimer);
+  state.comboTimer = setTimeout(() => el.classList.remove('show'), 900);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 9 — HUD Updates
+═══════════════════════════════════════════════════════════════ */
+function updateHUD() {
+  document.getElementById('scoreVal').textContent = state.score;
+  document.getElementById('timerVal').textContent = state.timeLeft;
+  const hearts = '❤️'.repeat(Math.max(0, state.lives));
+  document.getElementById('livesVal').textContent = hearts || '💀';
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 10 — Rendering
+═══════════════════════════════════════════════════════════════ */
+const FONT_SIZE = 68; // px for fruit emoji
+const BLADE_COLOR = 'rgba(255,220,100,';
+
+function render(dt) {
+  const W = canvas.width, H = canvas.height;
+  const cfg = DIFFICULTY[state.difficulty];
+
+  // Clear
+  ctx.clearRect(0, 0, W, H);
+
+  // Subtle vignette
+  const vg = ctx.createRadialGradient(W/2, H/2, H*0.25, W/2, H/2, H*0.85);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, W, H);
+
+  if (state.phase === 'playing' || state.phase === 'paused') {
+
+    // ── Update fruits (constant fall, no gravity acceleration) ──
+    state.fruits.forEach(f => {
+      if (!f.sliced) {
+        // Move straight down (vy is constant — no gravity)
+        f.x  += f.vx;
+        f.y  += f.vy;
+        f.rot += f.rotV;
+        // Soft horizontal boundary bounce
+        if (f.x < FRUIT_RADIUS)               { f.x = FRUIT_RADIUS;               f.vx = Math.abs(f.vx); }
+        if (f.x > canvas.width - FRUIT_RADIUS){ f.x = canvas.width - FRUIT_RADIUS; f.vx = -Math.abs(f.vx); }
+      } else {
+        f.alpha -= 0.045;
+      }
+    });
+
+    // Remove dead fruits (faded after slice, or passed the bottom boundary)
+    state.fruits = state.fruits.filter(f => {
+      if (f.sliced && f.alpha <= 0) return false;
+      // Fruit has fallen past the bottom edge → MISS → lose a life
+      if (!f.sliced && f.y > H + FRUIT_RADIUS) {
+        if (f.type === 'fruit' && state.phase === 'playing') {
+          // Flash the danger zone
+          state.missFlash = 12;
+          loseLife();
+        }
+        return false;
+      }
+      return true;
+    });
+
+    // ── Draw danger zone line at bottom ──
+    const DANGER_H = 14; // height of the danger bar
+    const dangerY  = H - DANGER_H;
+    if (state.missFlash > 0) {
+      state.missFlash--;
+      ctx.fillStyle = `rgba(255,51,85,${0.55 * state.missFlash / 12})`;
+      ctx.fillRect(0, dangerY, W, DANGER_H);
+    }
+    // Permanent thin line
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,51,85,0.35)';
+    ctx.lineWidth   = 2;
+    ctx.setLineDash([12, 8]);
+    ctx.beginPath();
+    ctx.moveTo(0, dangerY); ctx.lineTo(W, dangerY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Label
+    ctx.font = '700 11px Nunito, sans-serif';
+    ctx.fillStyle = 'rgba(255,51,85,0.5)';
+    ctx.textAlign = 'right';
+    ctx.fillText('⚠ MISS ZONE', W - 10, dangerY - 5);
+    ctx.restore();
+
+    // ── Collision check ──
+    if (state.phase === 'playing' && state.handActive && trailSpeed() > SLASH_SPEED) {
+      state.fruits.forEach(f => {
+        if (f.sliced) return;
+        if (trailIntersectsFruit(f)) {
+          f.sliced = true;
+          if (f.type === 'bomb') {
+            spawnParticles(f.x, f.y, '#555', 24);
+            spawnParticles(f.x, f.y, '#ff4400', 16);
+            endGame('bomb');
+          } else {
+            const multiplier = Math.max(1, state.combo);
+            const earned = f.score * (state.combo >= 3 ? multiplier : 1);
+            state.score += earned;
+            updateHUD();
+            registerSlash();
+            playSound('slice');
+            spawnParticles(f.x, f.y, f.color);
+            spawnScorePopup(f.x, f.y - 20, '+' + earned, '#ffe135');
+          }
+        }
+      });
+    }
+
+    // ── Draw fruits ──
+    ctx.save();
+    state.fruits.forEach(f => {
+      ctx.save();
+      ctx.globalAlpha = f.alpha;
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rot);
+      ctx.font = FONT_SIZE + 'px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (f.sliced && f.type === 'fruit') {
+        // Draw left & right halves drifting apart
+        ctx.save();
+        ctx.translate(-10 * (1 - f.alpha) * 3, 0);
+        ctx.rotate(-0.3);
+        ctx.globalAlpha = f.alpha;
+        ctx.fillText(f.emoji, 0, 0);
+        ctx.restore();
+        ctx.save();
+        ctx.translate(10 * (1 - f.alpha) * 3, 0);
+        ctx.rotate(0.3);
+        ctx.globalAlpha = f.alpha * 0.6;
+        ctx.fillText(f.emoji, 0, 0);
+        ctx.restore();
+      } else {
+        ctx.fillText(f.emoji, 0, 0);
+        // Glow for bombs
+        if (f.type === 'bomb') {
+          ctx.shadowColor = '#ff4400';
+          ctx.shadowBlur  = 20;
+          ctx.fillText(f.emoji, 0, 0);
+        }
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+
+    // ── Draw particles ──
+    state.particles = state.particles.filter(p => p.life > 0);
+    state.particles.forEach(p => {
+      if (p.type === 'text') {
+        // Score popup text
+        ctx.save();
+        ctx.globalAlpha = p.life;
+        ctx.font = `900 ${22 + (1-p.life)*10}px ${getComputedStyle(document.documentElement).getPropertyValue('--font-ui')}`;
+        ctx.fillStyle = p.color;
+        ctx.textAlign = 'center';
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur  = 10;
+        ctx.fillText(p.text, p.x, p.y);
+        ctx.restore();
+        p.y   += p.vy;
+        p.life -= p.decay;
+      } else {
+        // Juice dot
+        ctx.save();
+        ctx.globalAlpha = p.life * 0.85;
+        ctx.fillStyle   = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur  = 6;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        p.x   += p.vx;
+        p.y   += p.vy;
+        p.vy  += 0.25;
+        p.life -= p.decay;
+      }
+    });
+
+    // ── Draw blade trail ──
+    if (state.handActive && state.slashTrail.length > 1) {
+      const trail = state.slashTrail;
+      ctx.save();
+      ctx.lineCap  = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let i = 1; i < trail.length; i++) {
+        const t   = i / trail.length;
+        const age = (Date.now() - trail[i].t) / 200;
+        const a   = Math.max(0, (1 - age) * t);
+        ctx.beginPath();
+        ctx.moveTo(trail[i-1].x, trail[i-1].y);
+        ctx.lineTo(trail[i].x,   trail[i].y);
+        ctx.strokeStyle = BLADE_COLOR + a + ')';
+        ctx.lineWidth   = 3 + t * 5;
+        ctx.stroke();
+      }
+
+      // Fingertip glow
+      const tip = trail[trail.length - 1];
+      const grd = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 22);
+      grd.addColorStop(0, 'rgba(255,220,100,0.9)');
+      grd.addColorStop(1, 'rgba(255,150,50,0)');
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 11 — Game Loop
+═══════════════════════════════════════════════════════════════ */
+let lastTime = 0;
+function gameLoop(ts) {
+  const dt = ts - lastTime;
+  lastTime = ts;
+  render(dt);
+  state.frameId = requestAnimationFrame(gameLoop);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 12 — Hand Tracking (MediaPipe Hands)
+═══════════════════════════════════════════════════════════════ */
+const handsModel = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+handsModel.setOptions({
+  maxNumHands:            1,
+  modelComplexity:        1,
+  minDetectionConfidence: 0.65,
+  minTrackingConfidence:  0.55,
+});
+
+// EMA smoothing for fingertip
+let smoothX = null, smoothY = null;
+const SMOOTH_ALPHA = 0.45;
+
+handsModel.onResults(results => {
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    state.handActive = false;
+    state.fingerPos  = null;
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+
+  // Detect if index finger is extended (up) to activate blade
+  const indexUp  = lm[8].y  < lm[6].y;
+  const middleUp = lm[12].y < lm[10].y;
+  const ringUp   = lm[16].y < lm[14].y;
+  const pinkyUp  = lm[20].y < lm[18].y;
+  // Blade active when index is up and at least one other finger is down (not open palm erase)
+  const bladeActive = indexUp;
+
+  state.handActive = bladeActive;
+
+  if (bladeActive) {
+    // Mirror X (webcam is CSS-mirrored)
+    const rawX = (1 - lm[8].x) * canvas.width;
+    const rawY =       lm[8].y  * canvas.height;
+
+    smoothX = smoothX === null ? rawX : smoothX * SMOOTH_ALPHA + rawX * (1 - SMOOTH_ALPHA);
+    smoothY = smoothY === null ? rawY : smoothY * SMOOTH_ALPHA + rawY * (1 - SMOOTH_ALPHA);
+
+    const now = Date.now();
+    state.slashTrail.push({ x: smoothX, y: smoothY, t: now });
+    // Prune old trail points
+    const cutoff = now - 300;
+    state.slashTrail = state.slashTrail.filter(p => p.t > cutoff);
+    if (state.slashTrail.length > TRAIL_LEN) state.slashTrail.shift();
+    state.fingerPos = { x: smoothX, y: smoothY };
+  } else {
+    state.slashTrail = [];
+    smoothX = null; smoothY = null;
+  }
+});
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 13 — Camera Startup
+═══════════════════════════════════════════════════════════════ */
+const video = document.getElementById('webcam');
+let cameraStarted = false;
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    // Animate loading bar
+    const bar = document.getElementById('loadingBar');
+    bar.style.width = '40%';
+
+    const camera = new Camera(video, {
+      onFrame: async () => { await handsModel.send({ image: video }); },
+      width: 1280, height: 720,
+    });
+    await camera.start();
+
+    bar.style.width = '100%';
+    setTimeout(() => { bar.style.display = 'none'; }, 400);
+
+    cameraStarted = true;
+    document.getElementById('camPrompt').classList.add('hidden');
+    showScreen('startScreen');
+  } catch (err) {
+    const sub = document.querySelector('#camPrompt .cam-sub');
+    sub.textContent = '❌ Camera access was denied or an error occurred. Please reload the page and allow camera access.';
+    sub.style.color = '#ff3355';
+    console.error('Camera error:', err);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 14 — Screen Management
+═══════════════════════════════════════════════════════════════ */
+const SCREENS = ['startScreen','gameOverScreen','leaderboardScreen','pauseScreen'];
+
+function showScreen(id) {
+  SCREENS.forEach(s => {
+    const el = document.getElementById(s);
+    if (s === id) el.classList.remove('hidden');
+    else          el.classList.add('hidden');
+  });
+
+  const isPlaying = (state.phase === 'playing');
+  document.getElementById('hud').style.display     = isPlaying ? 'flex' : 'none';
+  document.getElementById('pauseBtn').style.display = isPlaying ? 'block' : 'none';
+  document.getElementById('legend').style.display   = isPlaying ? 'block' : 'none';
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 15 — Leaderboard (localStorage)
+═══════════════════════════════════════════════════════════════ */
+function loadLeaderboard() {
+  try { return JSON.parse(localStorage.getItem('handslash_lb') || '[]'); }
+  catch(e) { return []; }
+}
+
+function saveScore(score, diff) {
+  const lb = loadLeaderboard();
+  const entry = { score, diff, date: new Date().toLocaleDateString() };
+  lb.push(entry);
+  lb.sort((a,b) => b.score - a.score);
+  const top = lb.slice(0, 10);
+  localStorage.setItem('handslash_lb', JSON.stringify(top));
+  // Return true if this score is the highest
+  return top[0].score === score && lb.filter(e => e.score >= score).length === 1;
+}
+
+function renderLeaderboard() {
+  const lb  = loadLeaderboard();
+  const list = document.getElementById('leaderboardList');
+  const medals = ['gold','silver','bronze'];
+  if (lb.length === 0) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:.85rem;text-align:center;padding:20px;">No scores yet. Play a game!</div>';
+    return;
+  }
+  list.innerHTML = lb.map((e, i) => `
+    <div class="lb-row">
+      <div class="lb-rank ${medals[i] || ''}">${i+1}</div>
+      <div class="lb-name">Player</div>
+      <div class="lb-diff">${e.diff}</div>
+      <div class="lb-score">${e.score}</div>
+    </div>
+  `).join('');
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MODULE 16 — UI Event Wiring
+═══════════════════════════════════════════════════════════════ */
+// Camera allow button
+document.getElementById('allowCamBtn').addEventListener('click', () => {
+  document.getElementById('allowCamBtn').disabled = true;
+  document.getElementById('allowCamBtn').textContent = 'Requesting…';
+  startCamera();
+  // Start the render loop immediately (renders blank until game starts)
+  requestAnimationFrame(gameLoop);
+});
+
+// Difficulty buttons
+document.querySelectorAll('.diff-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.diff-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.difficulty = btn.dataset.diff;
+  });
+});
+
+// Start
+document.getElementById('startBtn').addEventListener('click', () => {
+  ensureAudio();
+  startGame();
+  showScreen(null);
+  document.getElementById('hud').style.display     = 'flex';
+  document.getElementById('pauseBtn').style.display = 'block';
+  document.getElementById('legend').style.display   = 'block';
+});
+
+// Restart
+document.getElementById('restartBtn').addEventListener('click', () => {
+  startGame();
+  showScreen(null);
+  document.getElementById('hud').style.display     = 'flex';
+  document.getElementById('pauseBtn').style.display = 'block';
+  document.getElementById('legend').style.display   = 'block';
+});
+
+// Pause button
+document.getElementById('pauseBtn').addEventListener('click', () => {
+  if (state.phase === 'playing') pauseGame();
+  else if (state.phase === 'paused') resumeGame();
+});
+
+// Resume from pause screen
+document.getElementById('resumeBtn').addEventListener('click', resumeGame);
+
+// Quit to menu
+document.getElementById('quitBtn').addEventListener('click', () => {
+  clearInterval(state.spawnTimer);
+  clearInterval(state.timerInterval);
+  state.phase  = 'start';
+  state.fruits = [];
+  state.particles = [];
+  showScreen('startScreen');
+  document.getElementById('hud').style.display     = 'none';
+  document.getElementById('pauseBtn').style.display = 'none';
+  document.getElementById('legend').style.display   = 'none';
+  document.getElementById('pauseBtn').textContent   = '⏸ Pause';
+});
+
+// Leaderboard navigation
+document.getElementById('lbFromStartBtn').addEventListener('click', () => {
+  renderLeaderboard(); showScreen('leaderboardScreen');
+});
+document.getElementById('lbFromGoBtn').addEventListener('click', () => {
+  renderLeaderboard(); showScreen('leaderboardScreen');
+});
+document.getElementById('lbBackBtn').addEventListener('click', () => {
+  if (state.phase === 'gameover') showScreen('gameOverScreen');
+  else showScreen('startScreen');
+});
+
+// Keyboard shortcuts
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+    if (state.phase === 'playing') pauseGame();
+    else if (state.phase === 'paused') resumeGame();
+  }
+});
+</script>
+</body>
+</html>
